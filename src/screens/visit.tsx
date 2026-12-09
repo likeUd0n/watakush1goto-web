@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { DOC, conditionsOn, kindLabel, lastVisit, type AppData, type Visit } from '../data/entities'
+import { COUN, DOC, conditionsOn, kindLabel, lastVisit, type AppData, type Visit } from '../data/entities'
 import { kindsOf, type AppSettings } from '../data/settings'
 import { daysSince, md, mdw, today as todayKey } from '../domain/date'
-import { buildAiPrompt, isLongAdvice, type AiPrompt } from '../domain/aiPrompt'
+import { buildAiPrompt, isLongAdvice, parseAiSummaryItems, type AiPrompt } from '../domain/aiPrompt'
 import { durJ, hm, napMin, nightMin } from '../domain/format'
 import { navigate, routes } from '../nav'
 import { clearAiSummaries, setAiApp, setVisitMode } from '../store'
@@ -208,7 +208,7 @@ function PrepPane(p: {
                       <KindBadge kind={k} />
                     </div>
                   )}
-                  <p class="pre">{data.aiSummaries[k].text}</p>
+                  <AiSummaryView text={data.aiSummaries[k].text} kind={k} />
                 </>
               ))}
               <div class="row end">
@@ -324,7 +324,7 @@ function ShowKindContent({ kind, both, data }: { kind: string; both: boolean; da
         </div>
         {ai ? (
           <>
-            <p class="pre">{ai.text}</p>
+            <AiSummaryView text={ai.text} kind={kind} />
             {memos.length > 0 && (
               <>
                 <Divider />
@@ -448,6 +448,28 @@ function ShowKindContent({ kind, both, data }: { kind: string; both: boolean; da
 }
 
 /** 見せる画面の、その日の詳しい記録 */
+/** AIの整理結果を、番号バッジ＋見出し＋補足で読みやすく表示する（Android 版 AiSummaryView と同じ） */
+function AiSummaryView({ text, kind }: { text: string; kind: string }) {
+  const items = parseAiSummaryItems(text)
+  if (items.length === 0) return <p class="pre t15">{text}</p>
+  return (
+    <div class={`ai-items ${kind === COUN ? 'coun' : ''}`}>
+      {items.map((item, i) => (
+        <>
+          {i > 0 && <Divider />}
+          <div class="ai-item">
+            {item.number != null && <span class="ai-num">{item.number}</span>}
+            <div class="ai-text">
+              {item.heading !== '' && <b class="ai-head">{item.heading}</b>}
+              {item.body !== '' && <p class={`pre ${item.heading !== '' ? 'ai-sub' : 't15'}`}>{item.body}</p>}
+            </div>
+          </div>
+        </>
+      ))}
+    </div>
+  )
+}
+
 function DayDetail({ date, data }: { date: string; data: AppData }) {
   const sr = data.sleeps[date]
   const conds = conditionsOn(data, date)

@@ -12,44 +12,34 @@ export interface AiPrompt {
   excluded: number
 }
 
-const FOOTER_GUIDE =
-  '前置きや挨拶・励ましなどの余計な文章は書かず、要約だけを出力してください。' +
-  '最後に1行あけて、次の1行だけをそのまま添えてください：\n' +
-  '※この返答をコピーして、アプリの「答えを貼る」に貼り付けてください。'
+const FOOTER_LINE_TEXT = '※この返答をコピーして、アプリの「答えを貼る」に貼り付けてください。'
 
-const PRIORITY_GUIDE =
-  '【優先】が付いているメモは必ず要約に含め、【時間があれば】が付いているメモは、ほかに大事なことがなければ含めてください。'
-
-const FORMAT_GUIDE =
-  '各項目は「1行目: **要点の見出し（15〜20字）**」「2行目: 補足（短い1文）」の2行で簡潔に書き、長文にしないでください。' +
-  'ココロやカラダの数値（例: 2.0、4.0）や細かい日付の羅列、「未入力・記録なし」の注釈は書かず、「元気」「落ち着いている」「しんどい」「だるい」など一般的な言葉で傾向だけを伝えてください。' +
-  '本文中にメモの #番号（例: (#1)）は書かないでください。'
-
-const ASK_BOTH =
-  '次の精神科・心療内科の診察（5〜10分）とカウンセリングに向けて、下のメモと記録を整理してください。' +
-  'まず各メモを【診察】か【カウンセリング】に振り分け、それぞれ大事な順に3つまで要約してください。' +
-  '【必ず診察】【必ずカウンセリング】が付いているメモは、指定された相手から動かしてはいけません。' +
-  PRIORITY_GUIDE +
-  FORMAT_GUIDE +
-  '診察は睡眠・調子の変化・薬のこと、カウンセリングは出来事と気持ちを中心にしてください。診断や断定はしないでください。\n' +
-  `${FOOTER_GUIDE}\n\n` +
-  '出力形式：\n【診察】\nメモ: #番号, #番号\n1. **要点の見出し**\n補足1文\n\n【カウンセリング】\nメモ: #番号\n1. **要点の見出し**\n補足1文'
-
-const ASK_DOC =
-  '次の精神科・心療内科の診察（5〜10分）で、医師に伝えたいことを、大事な順に3つまで挙げてください。' +
-  PRIORITY_GUIDE +
-  FORMAT_GUIDE +
-  '睡眠と調子の変化、薬について気になることを優先してください。診断や断定はしないでください。\n' +
-  `${FOOTER_GUIDE}\n\n` +
-  '出力形式：\n1. **要点の見出し**\n補足1文'
-
-const ASK_COUN =
-  '次のカウンセリングで話したいことを、大事な順に3つまで挙げてください。' +
-  PRIORITY_GUIDE +
-  FORMAT_GUIDE +
-  '出来事と、そのときの気持ちを中心にしてください。診断や断定はしないでください。\n' +
-  `${FOOTER_GUIDE}\n\n` +
-  '出力形式：\n1. **要点の見出し**\n補足1文'
+/** 指示文。目的1文＋箇条書きのルール＋出力形式。固定・優先度のルールは該当メモがあるときだけ入れる */
+function buildPromptAsk(kinds: string[], hasPinned: boolean, hasPriority: boolean): string {
+  const both = kinds.length >= 2
+  const intro = both
+    ? '次の精神科・心療内科の診察（5〜10分）とカウンセリングに向けて、下のメモと記録を整理してください。'
+    : kinds[0] === DOC
+      ? '次の精神科・心療内科の診察（5〜10分）で、医師に伝えたいことを大事な順に3つまで整理してください。'
+      : '次のカウンセリングで話したいことを、大事な順に3つまで整理してください。'
+  const rules: string[] = []
+  if (both) rules.push('メモを【診察】（睡眠・調子・薬）と【カウンセリング】（出来事・気持ち）に振り分け、それぞれ大事な順に3つまで要約する')
+  else if (kinds[0] === DOC) rules.push('睡眠・調子の変化・薬のことを優先する')
+  else rules.push('出来事とそのときの気持ちを中心にする')
+  if (hasPinned) rules.push('【必ず診察】【必ずカウンセリング】のメモは指定の相手から動かさない')
+  if (hasPriority) rules.push('【優先】は必ず含め、【時間があれば】は余裕があれば含める')
+  rules.push('各項目は「1行目: **短い見出し（15〜20字）**」「2行目: 補足1文」の2行にする')
+  rules.push(
+    both
+      ? '細かい日付の羅列・未入力の注釈・本文中の #番号・診断や断定は書かず、全体の傾向を簡潔にまとめる'
+      : '細かい日付の羅列・未入力の注釈・診断や断定は書かず、全体の傾向を簡潔にまとめる',
+  )
+  rules.push('要約はコードブロック（```）の中に出力し、前置きや挨拶は書かない。最後にコードブロックの外で1行あけて下の案内行だけを添える')
+  const format = both
+    ? `\`\`\`\n【診察】\nメモ: #番号, #番号\n1. **短い見出し**\n補足1文\n\n【カウンセリング】\nメモ: #番号\n1. **短い見出し**\n補足1文\n\`\`\`\n\n${FOOTER_LINE_TEXT}`
+    : `\`\`\`\n1. **短い見出し**\n補足1文\n\`\`\`\n\n${FOOTER_LINE_TEXT}`
+  return `${intro}\n\nルール：\n${rules.map((r) => `- ${r}\n`).join('')}\n出力形式：\n${format}`
+}
 
 /**
  * 渡す文を作る。指示文＋前回のアドバイス＋未相談のメモ＋前回からの記録。
@@ -70,17 +60,20 @@ export function buildAiPrompt(
   let excluded = 0
 
   // 「AIに渡さない」メモは外す。優先度の高い順に並べる
+  const activeMemos = data.memos
+    .filter((m) => !m.aiExcluded)
+    .sort((a, b) => b.priority - a.priority)
+    .filter((m) => {
+      if (looksLikeCrisis(m.text)) {
+        excluded++
+        return false
+      }
+      return true
+    })
+  const hasPinned = both && activeMemos.some((m) => m.pinned && m.kind != null)
+  const hasPriority = activeMemos.some((m) => m.priority !== Priority.NORMAL)
   const memoLines =
-    data.memos
-      .filter((m) => !m.aiExcluded)
-      .sort((a, b) => b.priority - a.priority)
-      .filter((m) => {
-        if (looksLikeCrisis(m.text)) {
-          excluded++
-          return false
-        }
-        return true
-      })
+    activeMemos
       .map((m) => {
         const d = md(dateOf(m.createdAt))
         const route = both && m.pinned && m.kind != null ? `【必ず${kindLabel(m.kind)}】 ` : ''
@@ -121,7 +114,7 @@ export function buildAiPrompt(
     })
     .join('\n\n')
 
-  const ask = both ? ASK_BOTH : kinds[0] === DOC ? ASK_DOC : ASK_COUN
+  const ask = buildPromptAsk(kinds, hasPinned, hasPriority)
   let text = ask
   if (prevs !== '') text += `\n\n${prevs}`
   text += `\n\n― メモ ―\n${memoLines}`
@@ -154,13 +147,25 @@ function stripFooter(text: string): string {
   return lines.join('\n').trim()
 }
 
+const MD_ESCAPE = /\\([.\-()[\]*#:_!~+])/g
+const MD_LINE_BREAK = /[ \t]*\\(?=\n|$)/g
+const CODE_FENCE_LINE = /^[ \t]*```[^\n]*$/
+const unescapeMarkdown = (s: string): string => s.replace(MD_LINE_BREAK, '').replace(MD_ESCAPE, '$1')
+
+const stripCodeFences = (s: string): string =>
+  s
+    .split('\n')
+    .filter((line) => !CODE_FENCE_LINE.test(line))
+    .join('\n')
+    .trim()
+
 /**
  * 答えから【診察】【カウンセリング】の要約と、「メモ: #番号」の振り分けを取り出す。
- * 末尾に付けた貼り付け案内行は自動で取り除く。
+ * 末尾に付けた貼り付け案内行やコードブロックのフェンス行は自動で取り除く。
  * 見出しがなければ全体を1つの要約として、両方使うときは診察へ、片方ならその相手へ入れる
  */
 export function parseAiAnswer(raw: string, kinds: string[]): ParsedAi {
-  const text = stripFooter(raw.replace(/\r\n/g, '\n').trim())
+  const text = stripCodeFences(stripFooter(unescapeMarkdown(raw.replace(/\r\n/g, '\n')).trim()))
   const hits = [...text.matchAll(SECTION)]
   if (hits.length === 0) {
     const target = kinds.length >= 2 ? DOC : kinds[0]
@@ -186,6 +191,82 @@ export function parseAiAnswer(raw: string, kinds: string[]): ParsedAi {
     if (kept !== '') summaries[kind] = kept
   })
   return { summaries, tags }
+}
+
+/** 画面表示用に構造化したAI整理の1項目 */
+export interface AiSummaryItem {
+  number: string | null
+  heading: string
+  body: string
+}
+
+const ITEM_HEAD =
+  /^[ \t]*(?:#+[ \t]+)?(\*\*)?(?:([0-9０-９]+)(?:[.．)）](?:\*\*)?[ \t　]+|[．）](?:\*\*)?[ \t　]*|[.)](?:\*\*)?(?=\*\*))|([・•])[ \t　]*|([-*])[ \t　]+)(.*)$/
+const INLINE_MEMO_REF = /[ \t]*[（([]\s*(?:メモ\s*[:：]\s*)?#\d+(?:\s*[,、・\s]+#\d+)*\s*[）)\]]/g
+const BOLD_LEAD = /^\*\*(.+?)\*\*(?:[：:\s　]+(.*))?$/
+const COLON_LEAD = /^([^。、\n]{2,28})[：:][ \t　]*(.+)$/
+const SPACE_LEAD = /^([^。、！？!?\s　]{3,26})[ \t　]+(.{8,})$/
+
+const toAsciiDigits = (s: string): string => s.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+
+const cleanSummaryText = (s: string): string =>
+  unescapeMarkdown(s).replace(INLINE_MEMO_REF, '').replaceAll('**', '').replace(/[ \t]{2,}/g, ' ').replaceAll(' 。', '。').trim()
+
+/**
+ * 保存済みのAI整理テキストを、見やすい項目リスト（番号・見出し・補足）に分解する。
+ * 本文中の (#1, #5) などのメモ番号参照や Markdown 記号・エスケープ（`1\.` 等）は表示用に取り除く。
+ */
+export function parseAiSummaryItems(text: string): AiSummaryItem[] {
+  const lines = stripCodeFences(unescapeMarkdown(text.replace(/\r\n/g, '\n'))).split('\n')
+  const rawItems: { number: string | null; isListItem: boolean; lines: string[] }[] = []
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (line === '') continue
+    const m = ITEM_HEAD.exec(line)
+    if (m) {
+      const leadBold = m[1] ?? ''
+      const num = m[2] ? toAsciiDigits(m[2]) : null
+      const restOfLine = (m[5] ?? '').trim()
+      const normalizedFirst = leadBold !== '' && !restOfLine.startsWith('**') && restOfLine.includes('**') ? `**${restOfLine}` : restOfLine
+      rawItems.push({ number: num, isListItem: true, lines: [normalizedFirst] })
+    } else if (rawItems.length > 0) {
+      rawItems[rawItems.length - 1].lines.push(line)
+    } else {
+      rawItems.push({ number: null, isListItem: false, lines: [line] })
+    }
+  }
+  return rawItems.flatMap((item) => {
+    const first = item.lines[0]
+    const rest = item.lines.slice(1).map(cleanSummaryText).join('\n').trim()
+    const bold = BOLD_LEAD.exec(first)
+    let heading: string
+    let body: string
+    if (bold) {
+      heading = cleanSummaryText(bold[1]).replace(/[:：]+$/, '')
+      body = [cleanSummaryText(bold[2] ?? ''), rest].filter((s) => s !== '').join('\n')
+    } else if (item.isListItem && rest !== '') {
+      heading = cleanSummaryText(first)
+      body = rest
+    } else if (!item.isListItem) {
+      heading = ''
+      body = item.lines.map(cleanSummaryText).join('\n').trim()
+    } else {
+      const cleaned = cleanSummaryText(first)
+      const colon = COLON_LEAD.exec(cleaned)
+      const space = colon ? null : SPACE_LEAD.exec(cleaned)
+      if (colon) {
+        heading = colon[1].trim()
+        body = colon[2].trim()
+      } else if (space && /[^\x00-\x7f]/.test(space[1])) {
+        heading = space[1].trim()
+        body = space[2].trim()
+      } else {
+        heading = ''
+        body = cleaned
+      }
+    }
+    return heading === '' && body === '' ? [] : [{ number: item.number, heading, body }]
+  })
 }
 
 const ADVICE_FOOTER_GUIDE =

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { COUN, DOC, Priority, emptyData, type AppData, type ConsultMemo } from '../src/data/entities'
-import { buildAdviceSummaryPrompt, buildAiPrompt, isLongAdvice, parseAdviceSummary, parseAiAnswer } from '../src/domain/aiPrompt'
+import { buildAdviceSummaryPrompt, buildAiPrompt, isLongAdvice, parseAdviceSummary, parseAiAnswer, parseAiSummaryItems } from '../src/domain/aiPrompt'
 
 // Android 版 AiPromptTest.kt と同じ確認
 const today = '2026-11-13'
@@ -36,7 +36,12 @@ describe('buildAiPrompt', () => {
     expect(p.text).toContain('― 記録（10/15〜11/13） ―')
     expect(p.text).toContain('11/12 ココロふつう カラダふつう 睡眠 6時間30分 朝がだるい')
     expect(p.text).not.toContain('ココロ3.0')
-    expect(p.text).toContain('一般的な言葉で傾向だけを伝えてください')
+    expect(p.text).toContain('ルール：')
+    expect(p.text).toContain('コードブロック（```）')
+    expect(p.text).toContain('全体の傾向を簡潔にまとめる')
+    // 固定・優先度タグ付きメモがないときは対応ルールを省く
+    expect(p.text).not.toContain('【必ず診察】')
+    expect(p.text).not.toContain('【優先】')
   })
 
   it('single kind has no ids', () => {
@@ -56,6 +61,7 @@ describe('buildAiPrompt', () => {
       ],
     }
     const both = buildAiPrompt(d, [DOC, COUN], today, utcDate)
+    expect(both.text).toContain('【必ず診察】【必ずカウンセリング】のメモは指定の相手から動かさない')
     expect(both.text).toContain('[#10] 【必ず診察】 11/10 薬の副作用がつらい')
     expect(both.text).toContain('[#11] 【必ずカウンセリング】 11/11 家族との会話')
     expect(both.text).toContain('[#12] 11/12 普通のメモ')
@@ -86,6 +92,7 @@ describe('buildAiPrompt', () => {
       ],
     }
     const p = buildAiPrompt(d, [DOC], today, utcDate).text
+    expect(p).toContain('【優先】は必ず含め、【時間があれば】は余裕があれば含める')
     expect(p).toContain('【優先】 11/10 高いメモ')
     expect(p).toContain('【時間があれば】 11/12 低いメモ')
     expect(p.indexOf('高いメモ')).toBeLessThan(p.indexOf('普通のメモ'))
@@ -161,5 +168,86 @@ describe('parseAiAnswer', () => {
     const r = parseAiAnswer(raw, [DOC, COUN])
     expect(r.summaries[DOC]).toBe('1. 夜中に目が覚める')
     expect(Object.fromEntries(r.tags)).toEqual({ 3: DOC })
+  })
+})
+
+describe('parseAiSummaryItems', () => {
+  it('strips memo refs and splits structured lines', () => {
+    const items = parseAiSummaryItems('1. 夜1時すぎまで眠れない日が週2〜3回あり（#1, #5）。\n2. 朝にだるさが残る日がある(#2)。\n3. やりすぎて翌日ガクッと落ちる（#6）。')
+    expect(items.length).toBe(3)
+    expect(items[0]).toEqual({ number: '1', heading: '', body: '夜1時すぎまで眠れない日が週2〜3回あり。' })
+    expect(items[1].body).not.toContain('#2')
+    expect(items[2].body).not.toContain('#6')
+
+    const s = parseAiSummaryItems('1. **夜1時すぎまで眠れない**\n週2〜3回あり、薬の時間を相談したい（#1）。\n2. **朝のだるさ**：8時間寝ても残る日がある')
+    expect(s.length).toBe(2)
+    expect(s[0].heading).toBe('夜1時すぎまで眠れない')
+    expect(s[0].body).toBe('週2〜3回あり、薬の時間を相談したい。')
+    expect(s[1].heading).toBe('朝のだるさ')
+    expect(s[1].body).toBe('8時間寝ても残る日がある')
+  })
+
+  it('handles markdown escapes and bold numbers', () => {
+    const items = parseAiSummaryItems(
+      '1\\. **寝つきの悪さと服薬時間の相談** 夜1時過ぎまで眠れない日が週2〜3回あり、寝る前の薬を飲む時間を調整すべきか相談したい。\n' +
+        '2\\. **睡眠時間と朝のだるさ** 睡眠時間は比較的確保できているが、朝にだるさが残る日や、寝不足でぼんやりする日がある。\n' +
+        '3\\. **調子の波と活動量の関係** 調子が良い日に活動しすぎると、翌日に大きく調子を崩す傾向があるかもしれない。',
+    )
+    expect(items.length).toBe(3)
+    expect(items[0]).toEqual({
+      number: '1',
+      heading: '寝つきの悪さと服薬時間の相談',
+      body: '夜1時過ぎまで眠れない日が週2〜3回あり、寝る前の薬を飲む時間を調整すべきか相談したい。',
+    })
+    expect(items[1]).toEqual({
+      number: '2',
+      heading: '睡眠時間と朝のだるさ',
+      body: '睡眠時間は比較的確保できているが、朝にだるさが残る日や、寝不足でぼんやりする日がある。',
+    })
+    expect(items[2].number).toBe('3')
+    expect(items[2].heading).toBe('調子の波と活動量の関係')
+
+    const v = parseAiSummaryItems(
+      '**1. 薬のタイミング：** 寝る前の時間を相談したい\n**2.** **朝のだるさ**\n8時間寝てもだるい日がある\n### ３．気分の波\n良い日の翌日に落ちやすい',
+    )
+    expect(v).toEqual([
+      { number: '1', heading: '薬のタイミング', body: '寝る前の時間を相談したい' },
+      { number: '2', heading: '朝のだるさ', body: '8時間寝てもだるい日がある' },
+      { number: '3', heading: '気分の波', body: '良い日の翌日に落ちやすい' },
+    ])
+
+    // 番号・箇条書きがない複数行自由文は1行目だけを太字見出しにしない
+    expect(parseAiSummaryItems('1行目の本文です。\n2行目の本文です。')).toEqual([
+      { number: null, heading: '', body: '1行目の本文です。\n2行目の本文です。' },
+    ])
+
+    // クリップボード経由で改行がスペースに潰れた1行形式でも見出しと補足を分離できる
+    const c = parseAiSummaryItems(
+      '1. 入眠の遅れと睡眠時間のばらつき 夜1時以降まで眠れない日があり、睡眠時間が5〜9時間半とばらつく。\n2. 睡眠時間と朝のだるさ 8時間前後眠れても朝にだるさが残る日がある。',
+    )
+    expect(c).toEqual([
+      { number: '1', heading: '入眠の遅れと睡眠時間のばらつき', body: '夜1時以降まで眠れない日があり、睡眠時間が5〜9時間半とばらつく。' },
+      { number: '2', heading: '睡眠時間と朝のだるさ', body: '8時間前後眠れても朝にだるさが残る日がある。' },
+    ])
+  })
+})
+
+describe('parseAiAnswer markdown', () => {
+  it('unescapes markdown and hard line breaks', () => {
+    const raw =
+      '【診察】\\\nメモ: \\#3, \\#5\n\n1\\. 入眠の遅れと睡眠時間のばらつき\\\n夜1時以降まで眠れない日がある。\n\n【カウンセリング】\\\nメモ: なし\n\n1\\. 苦しさと没頭への向き合い方\\\n40％程度の心地よさでよいと考える。'
+    const r = parseAiAnswer(raw, [DOC, COUN])
+    expect(Object.fromEntries(r.tags)).toEqual({ 3: DOC, 5: DOC })
+    expect(r.summaries[DOC]).toBe('1. 入眠の遅れと睡眠時間のばらつき\n夜1時以降まで眠れない日がある。')
+    expect(r.summaries[COUN]).toBe('1. 苦しさと没頭への向き合い方\n40％程度の心地よさでよいと考える。')
+  })
+
+  it('strips code fences', () => {
+    const raw =
+      '```text\n【診察】\nメモ: #1, #2\n1. **入眠の遅れ**\n夜1時以降まで眠れない日がある。\n\n【カウンセリング】\nメモ: #3\n1. **気持ちの整理**\n無理に没頭しようとしすぎない。\n```\n\n※この返答をコピーして、アプリの「答えを貼る」に貼り付けてください。'
+    const r = parseAiAnswer(raw, [DOC, COUN])
+    expect(Object.fromEntries(r.tags)).toEqual({ 1: DOC, 2: DOC, 3: COUN })
+    expect(r.summaries[DOC]).toBe('1. **入眠の遅れ**\n夜1時以降まで眠れない日がある。')
+    expect(r.summaries[COUN]).toBe('1. **気持ちの整理**\n無理に没頭しようとしすぎない。')
   })
 })
