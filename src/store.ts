@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'preact/hooks'
 import { BackupFormatError, parseBackup, toJson } from './data/backup'
 import { AppDb } from './data/db'
-import type { AppData, Appointment, ConditionRecord, ConsultMemo, SleepRecord } from './data/entities'
+import type { AppData, Appointment, ConditionRecord, ConsultMemo, SleepRecord, Visit } from './data/entities'
 import { Repository } from './data/repository'
-import { loadSettings, saveSettings, type AppSettings } from './data/settings'
+import { loadSettings, saveSettings, type AiApp, type AppSettings } from './data/settings'
 import { parseAiAnswer } from './domain/aiPrompt'
 import { looksLikeCrisis } from './domain/crisis'
 import { today } from './domain/date'
@@ -133,20 +133,23 @@ export async function deleteCondition(r: ConditionRecord) {
 }
 
 // ---- 話すこと ----
-export async function addMemo(text: string, kind: string | null, pinned: boolean) {
-  const t = text.trim()
+/** draft は文と指定だけを入れたもの。id・日時はここで決める */
+export async function addMemo(draft: ConsultMemo) {
+  const t = draft.text.trim()
   if (t === '') return
-  await repo.addMemo(t, kind, pinned)
+  await repo.addMemo({ ...draft, id: undefined, text: t, createdAt: Date.now() })
   await refresh()
   if (!checkCrisis(t)) toast('話すことに追加しました')
 }
 
-export async function updateMemo(m: ConsultMemo, text: string, kind: string | null, pinned: boolean) {
-  const t = text.trim()
-  if (t === '' || (t === m.text && kind === m.kind && pinned === m.pinned)) return
-  await repo.updateMemo({ ...m, text: t, kind, pinned })
+/** edited は m に直した文と指定を入れたもの */
+export async function updateMemo(m: ConsultMemo, edited: ConsultMemo) {
+  const next = { ...edited, text: edited.text.trim() }
+  const same = (Object.keys(next) as (keyof ConsultMemo)[]).every((k) => next[k] === m[k])
+  if (next.text === '' || same) return
+  await repo.updateMemo(next)
   await refresh()
-  if (!checkCrisis(t)) toast('直しました')
+  if (!checkCrisis(next.text)) toast('直しました')
 }
 
 export async function deleteMemo(m: ConsultMemo) {
@@ -166,6 +169,21 @@ export async function recordVisit(kind: string, date: string, talkedIds: Set<num
   await repo.recordVisit(kind, date, talkedIds, feedback.trim(), next)
   await refresh()
   toast('記録しました')
+}
+
+export async function updateVisit(v: Visit, date: string, feedback: string, message = '直しました') {
+  const t = feedback.trim()
+  const next = { ...v, date, feedback: t === '' ? '-' : t }
+  if (next.date === v.date && next.feedback === v.feedback) return
+  await repo.updateVisit(next)
+  await refresh()
+  toast(message, () => repo.restoreVisit(v))
+}
+
+export async function deleteVisit(v: Visit) {
+  await repo.deleteVisit(v)
+  await refresh()
+  toast('消しました', () => repo.restoreVisit(v))
 }
 
 export async function setAppointments(values: Record<string, Appointment | null>) {
@@ -194,7 +212,7 @@ export async function clearAiSummaries() {
 // ---- 設定 ----
 export const setUse = (kind: string, on: boolean) => updateSettings(kind === 'doc' ? { useDoc: on } : { useCoun: on })
 export const setOnboardingDone = () => updateSettings({ onboardingDone: true })
-export const setAiGuideDone = () => updateSettings({ aiGuideDone: true })
+export const setAiApp = (app: AiApp) => updateSettings({ aiApp: app, aiAppSelected: true })
 export const setInstallGuideDone = () => updateSettings({ installGuideDone: true })
 
 /**

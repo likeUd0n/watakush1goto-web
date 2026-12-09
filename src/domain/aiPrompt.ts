@@ -1,7 +1,7 @@
-import { COUN, DOC, conditionsOn, kindLabel, lastVisit, type AppData } from '../data/entities'
+import { COUN, DOC, Priority, conditionsOn, kindLabel, lastVisit, type AppData } from '../data/entities'
 import { looksLikeCrisis } from './crisis'
 import { dateOfMillis, daysSince, md, mdw } from './date'
-import { durJ, totalMin } from './format'
+import { avgBody, avgMind, durJ, level, levelWord, totalMin } from './format'
 
 // 外部のAIアプリに渡す文を作り、返ってきた答えを相手ごとに分ける（Android 版 domain/AiPrompt.kt と同じ）。
 // アプリの中でAIは呼ばない。文を作る処理は、ここに独立させておく
@@ -17,25 +17,39 @@ const FOOTER_GUIDE =
   '最後に1行あけて、次の1行だけをそのまま添えてください：\n' +
   '※この返答をコピーして、アプリの「答えを貼る」に貼り付けてください。'
 
+const PRIORITY_GUIDE =
+  '【優先】が付いているメモは必ず要約に含め、【時間があれば】が付いているメモは、ほかに大事なことがなければ含めてください。'
+
+const FORMAT_GUIDE =
+  '各項目は「1行目: **要点の見出し（15〜20字）**」「2行目: 補足（短い1文）」の2行で簡潔に書き、長文にしないでください。' +
+  'ココロやカラダの数値（例: 2.0、4.0）や細かい日付の羅列、「未入力・記録なし」の注釈は書かず、「元気」「落ち着いている」「しんどい」「だるい」など一般的な言葉で傾向だけを伝えてください。' +
+  '本文中にメモの #番号（例: (#1)）は書かないでください。'
+
 const ASK_BOTH =
   '次の精神科・心療内科の診察（5〜10分）とカウンセリングに向けて、下のメモと記録を整理してください。' +
-  'まず各メモを【診察】か【カウンセリング】に振り分け、それぞれ大事な順に3つまで1〜2文で要約してください。' +
-  '【必ず診察】【必ずカウンセリング】が付いているメモは、指定された相手から動かさず必ず要約に含めてください。' +
+  'まず各メモを【診察】か【カウンセリング】に振り分け、それぞれ大事な順に3つまで要約してください。' +
+  '【必ず診察】【必ずカウンセリング】が付いているメモは、指定された相手から動かしてはいけません。' +
+  PRIORITY_GUIDE +
+  FORMAT_GUIDE +
   '診察は睡眠・調子の変化・薬のこと、カウンセリングは出来事と気持ちを中心にしてください。診断や断定はしないでください。\n' +
   `${FOOTER_GUIDE}\n\n` +
-  '出力形式：\n【診察】\nメモ: #番号, #番号\n1. ...\n\n【カウンセリング】\nメモ: #番号\n1. ...'
+  '出力形式：\n【診察】\nメモ: #番号, #番号\n1. **要点の見出し**\n補足1文\n\n【カウンセリング】\nメモ: #番号\n1. **要点の見出し**\n補足1文'
 
 const ASK_DOC =
-  '次の精神科・心療内科の診察（5〜10分）で、医師に伝えたいことを、大事な順に3つまで、1つ1〜2文で挙げてください。' +
-  '【必ず相談したい】が付いているメモは、必ず要約に含めてください。' +
+  '次の精神科・心療内科の診察（5〜10分）で、医師に伝えたいことを、大事な順に3つまで挙げてください。' +
+  PRIORITY_GUIDE +
+  FORMAT_GUIDE +
   '睡眠と調子の変化、薬について気になることを優先してください。診断や断定はしないでください。\n' +
-  FOOTER_GUIDE
+  `${FOOTER_GUIDE}\n\n` +
+  '出力形式：\n1. **要点の見出し**\n補足1文'
 
 const ASK_COUN =
   '次のカウンセリングで話したいことを、大事な順に3つまで挙げてください。' +
-  '【必ず相談したい】が付いているメモは、必ず要約に含めてください。' +
+  PRIORITY_GUIDE +
+  FORMAT_GUIDE +
   '出来事と、そのときの気持ちを中心にしてください。診断や断定はしないでください。\n' +
-  FOOTER_GUIDE
+  `${FOOTER_GUIDE}\n\n` +
+  '出力形式：\n1. **要点の見出し**\n補足1文'
 
 /**
  * 渡す文を作る。指示文＋前回のアドバイス＋未相談のメモ＋前回からの記録。
@@ -55,8 +69,11 @@ export function buildAiPrompt(
     .reduce((a, b) => (b.length > a.length ? b : a))
   let excluded = 0
 
+  // 「AIに渡さない」メモは外す。優先度の高い順に並べる
   const memoLines =
     data.memos
+      .filter((m) => !m.aiExcluded)
+      .sort((a, b) => b.priority - a.priority)
       .filter((m) => {
         if (looksLikeCrisis(m.text)) {
           excluded++
@@ -66,15 +83,13 @@ export function buildAiPrompt(
       })
       .map((m) => {
         const d = md(dateOf(m.createdAt))
-        const pin = !m.pinned ? '' : both && m.kind != null ? `【必ず${kindLabel(m.kind)}】 ` : '【必ず相談したい】 '
+        const route = both && m.pinned && m.kind != null ? `【必ず${kindLabel(m.kind)}】 ` : ''
+        const pin = route + (m.priority === Priority.HIGH ? '【優先】 ' : m.priority === Priority.LOW ? '【時間があれば】 ' : '')
         return both ? `[#${m.id}] ${pin}${d} ${m.text}` : `${pin}${d} ${m.text}`
       })
       .join('\n') || '(なし)'
 
-  const avg = (values: (number | null)[]) => {
-    const xs = values.filter((v): v is number => v != null)
-    return xs.length > 0 ? (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1) : '-'
-  }
+  const moodWord = (avg: number | null) => (avg == null ? '-' : levelWord(level(avg)))
   const recordLines = [...days]
     .reverse()
     .flatMap((d) => {
@@ -94,7 +109,7 @@ export function buildAiPrompt(
           return true
         })
         .join(' / ')
-      const line = `${md(d)} ココロ${avg(conds.map((c) => c.mind))} カラダ${avg(conds.map((c) => c.body))} 睡眠 ${sleep}`
+      const line = `${md(d)} ココロ${moodWord(avgMind(conds))} カラダ${moodWord(avgBody(conds))} 睡眠 ${sleep}`
       return [notes !== '' ? `${line} ${notes}` : line]
     })
     .join('\n')
@@ -172,3 +187,43 @@ export function parseAiAnswer(raw: string, kinds: string[]): ParsedAi {
   })
   return { summaries, tags }
 }
+
+const ADVICE_FOOTER_GUIDE =
+  '前置きや挨拶は書かず、要約だけを出力してください。' +
+  '最後に1行あけて、次の1行だけをそのまま添えてください：\n' +
+  '※この返答をコピーして、アプリの「要約を貼る」に貼り付けてください。'
+
+/** アドバイスが3行以上相当の長文か判定する（空や「-」は false） */
+export function isLongAdvice(text: string): boolean {
+  const t = text.trim()
+  if (t === '' || t === '-') return false
+  return t.split('\n').length >= 3 || t.length >= 60
+}
+
+/** 長いアドバイスを外部AIで3行以内に要約するためのプロンプトを作る */
+export function buildAdviceSummaryPrompt(kind: string, date: string, feedback: string): AiPrompt {
+  let excluded = 0
+  const safe = feedback
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((line) => {
+      if (!isBlank(line) && looksLikeCrisis(line)) {
+        excluded++
+        return false
+      }
+      return true
+    })
+    .join('\n')
+    .trim()
+  const text =
+    `次の${kindLabel(kind)}（${mdw(date)}）でもらったアドバイスが長いため、` +
+    'あとで見返しやすいように大事なポイントだけを3行以内（箇条書き・各1文）で簡潔にまとめてください。' +
+    '元の意図や具体的な指示（薬・生活の工夫など）は落とさないでください。\n' +
+    ADVICE_FOOTER_GUIDE +
+    '\n\n― アドバイス ―\n' +
+    (safe || '(なし)')
+  return { text, excluded }
+}
+
+/** AIが返したアドバイス要約から貼り付け案内行や余計な区切り線を取り除く */
+export const parseAdviceSummary = (raw: string): string => stripFooter(raw.replace(/\r\n/g, '\n').trim())

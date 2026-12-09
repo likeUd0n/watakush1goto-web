@@ -1,36 +1,250 @@
-import { useState } from 'preact/hooks'
-import type { AiPrompt } from '../domain/aiPrompt'
-import { saveAiAnswer, toast } from '../store'
-import { Chevron, CrisisBox, MiniButton, NoteField, PrimaryButton, Sheet, SheetActions, SubButton } from '../ui/parts'
+import { useEffect, useState } from 'preact/hooks'
+import type { Visit } from '../data/entities'
+import { AI_APPS, aiAppInfo, type AiApp } from '../data/settings'
+import { buildAdviceSummaryPrompt, parseAdviceSummary, type AiPrompt } from '../domain/aiPrompt'
+import { useBackClose } from '../nav'
+import { saveAiAnswer, toast, updateVisit } from '../store'
+import { Icon } from '../ui/icons'
+import { CrisisBox, MiniButton, NoteField, PrimaryButton, Sheet, SheetActions, SubButton } from '../ui/parts'
 
-// 「AIで整理」のシート（Android 版 ui/screens/AiSheets.kt と同じ流れ）
+// 「AIで整理」「アドバイスを要約」のシート（Android 版 ui/screens/AiSheets.kt と同じ流れ）。
+// ブラウザはほかのアプリを直接開けないので、コピーしてから選んだAIの Web 版を開く(スマホでは入っていればアプリが開く)
 
-/** 初回のみ表示する「AIで整理」の使い方 */
-export function AiTutorialSheet({ onContinue, onDismiss }: { onContinue: () => void; onDismiss: () => void }) {
+/** AIアプリの識別バッジ */
+export function AiAppIcon({ app, size = 24 }: { app: AiApp; size?: number }) {
+  const a = aiAppInfo(app)
   return (
-    <Sheet title="AIで整理の使い方" onDismiss={onDismiss}>
-      <p>手持ちのAIアプリ（ChatGPTやGeminiなど）を使って、話すことを診察室で見せやすくまとめます。</p>
-      <div class="col gap10">
-        <TutorialStep num="1" title="AIへ送る" body="次の画面で「コピー」または「アプリ」から、まとめた文章をAIアプリへ渡します。" />
-        <TutorialStep num="2" title="AIの返答をコピー" body="AIが診察・カウンセリング向けに整理した返答をコピーします。" />
-        <TutorialStep num="3" title="「答えを貼る」に保存" body="このアプリに戻って「答えを貼る」を押すと、先生に見せる画面に自動で反映されます。" />
+    <span class="ai-app-icon" style={{ width: `${size}px`, height: `${size}px`, background: a.color, fontSize: `${size >= 24 ? 13 : 11}px` }} aria-hidden="true">
+      {a.badge}
+    </span>
+  )
+}
+
+/** 初回のみ（および設定画面から）表示する「使うAIアプリ」選択シート */
+export function AiAppPickerSheet(p: { initial: AiApp; confirmLabel: string; onConfirm: (app: AiApp) => void; onDismiss: () => void }) {
+  const [selected, setSelected] = useState(p.initial)
+  return (
+    <Sheet title="使うAIアプリ" onDismiss={p.onDismiss}>
+      <p class="body-small">
+        選んだアプリをワンタップで開きます。
+        <br />
+        あとで設定から変更できます。
+      </p>
+      <div class="ai-app-grid" role="radiogroup" aria-label="使うAIアプリ">
+        {AI_APPS.map((a) => (
+          <button type="button" role="radio" aria-checked={a.code === selected} class={`ai-app-choice ${a.code === selected ? 'on' : ''}`} onClick={() => setSelected(a.code)}>
+            <AiAppIcon app={a.code} />
+            <span>{a.label}</span>
+          </button>
+        ))}
       </div>
-      <p class="note12">※ このアプリ自体は記録をネットに送りません。渡した文章は選んだAIアプリの会社に送られます。</p>
-      <SheetActions>
-        <SubButton text="やめる" onClick={onDismiss} />
-        <PrimaryButton text="わかった・続ける" onClick={onContinue} />
-      </SheetActions>
+      <PrimaryButton text={p.confirmLabel} wide onClick={() => p.onConfirm(selected)} />
     </Sheet>
   )
 }
 
-function TutorialStep({ num, title, body }: { num: string; title: string; body: string }) {
+/** 「AIで整理」シート（ステップ1: コピー＆AIアプリを開く → ステップ2: 返答を貼り付けて保存） */
+export function AiShareSheet(p: { prompt: AiPrompt; kinds: string[]; aiApp: AiApp; onDismiss: () => void }) {
   return (
-    <div class="tutorial-step">
-      <span class="step-num">{num}</span>
-      <div class="col gap2">
-        <b>{title}</b>
-        <span class="muted small">{body}</span>
+    <AiStepFlowSheet
+      title="AIで整理"
+      prompt={p.prompt}
+      excludedUnit="件"
+      pasteLabel="返答を貼り付け"
+      footerNote="AIアプリに渡した内容は、そのAIの会社に送られます。"
+      aiApp={p.aiApp}
+      onSave={(raw) => {
+        saveAiAnswer(raw.trim(), p.kinds)
+        p.onDismiss()
+      }}
+      onDismiss={p.onDismiss}
+    />
+  )
+}
+
+/** 長いアドバイスを外部AIで要約し、そのまま結果を貼って上書きするシート（元に戻す対応） */
+export function AdviceSummarySheet(p: { visit: Visit; aiApp: AiApp; onDismiss: () => void }) {
+  const [prompt] = useState(() => buildAdviceSummaryPrompt(p.visit.kind, p.visit.date, p.visit.feedback))
+  return (
+    <AiStepFlowSheet
+      title="アドバイスを要約"
+      prompt={prompt}
+      excludedUnit="行"
+      pasteLabel="要約を貼り付け"
+      footerNote="※保存しても下の「元に戻す」から元の文に戻せます。"
+      aiApp={p.aiApp}
+      transformPaste={parseAdviceSummary}
+      onSave={(raw) => {
+        const cleaned = parseAdviceSummary(raw)
+        if (cleaned === '') return
+        updateVisit(p.visit, p.visit.date, cleaned, '要約を反映しました')
+        p.onDismiss()
+      }}
+      onDismiss={p.onDismiss}
+    />
+  )
+}
+
+/** 次にすること（1/2 → 2/2）を上に出し、済んだステップ1をたたんで貼り付けに集中させる共通シート */
+function AiStepFlowSheet(p: {
+  title: string
+  prompt: AiPrompt
+  excludedUnit: string
+  pasteLabel: string
+  footerNote: string
+  aiApp: AiApp
+  transformPaste?: (s: string) => string
+  onSave: (raw: string) => void
+  onDismiss: () => void
+}) {
+  const [step, setStep] = useState<1 | 2>(1)
+  const [pasted, setPasted] = useState('')
+  const [preview, setPreview] = useState(false)
+  const app = aiAppInfo(p.aiApp)
+  const canRead = typeof navigator.clipboard?.readText === 'function'
+
+  return (
+    <Sheet title={p.title} onDismiss={p.onDismiss}>
+      {/* 上部：次にすること＋2ステップのプログレスバー */}
+      <div class="next-step" aria-live="polite">
+        <span class="next-step-count">次にすること（{step} / 2）</span>
+        <b>{step === 1 ? 'コピーしてAIアプリへ貼る' : '返答を貼り付けて保存'}</b>
+        <span class="next-step-bar" aria-hidden="true">
+          <i class={step === 1 ? 'on' : 'done'} />
+          <i class={step === 2 ? 'on' : ''} />
+        </span>
+      </div>
+
+      {p.prompt.excluded > 0 && (
+        <>
+          <p class="body-small">
+            {p.prompt.excluded}
+            {p.excludedUnit}の文は外しました。
+          </p>
+          <CrisisBox />
+        </>
+      )}
+
+      {/* ステップ1（済んだら薄い1行にたたむ） */}
+      {step === 1 ? (
+        <div class="step-box active row gap8">
+          <button
+            type="button"
+            class="open-ai-btn grow"
+            aria-label={`${app.label}を開く（文章をコピー）`}
+            onClick={() => {
+              openAiApp(p.aiApp, p.prompt.text)
+              setStep(2)
+            }}
+          >
+            <AiAppIcon app={p.aiApp} />
+            <span>開く</span>
+          </button>
+          <button
+            type="button"
+            class="circle-btn"
+            aria-label="コピーだけする"
+            title="コピーだけする"
+            onClick={async () => {
+              toast((await copyText(p.prompt.text)) ? 'コピーしました' : 'コピーできませんでした')
+              setStep(2)
+            }}
+          >
+            <Icon name="copy" size={19} />
+          </button>
+          <button type="button" class="circle-btn" aria-label="送る内容を確認" title="送る内容を確認" onClick={() => setPreview(true)}>
+            <Icon name="eye" size={19} />
+          </button>
+        </div>
+      ) : (
+        <div class="step-done">
+          <span class="row gap6 dim">
+            <AiAppIcon app={p.aiApp} size={20} />
+            <b class="small muted">✓ コピー済み</b>
+          </span>
+          <button type="button" class="again-btn" onClick={() => setStep(1)}>
+            もう一度
+          </button>
+        </div>
+      )}
+
+      {/* ステップ2（ステップ1の間は薄くし、戻ってきたら主役にする） */}
+      <div class={`step-box col gap8 ${step === 2 ? 'active' : 'idle'}`}>
+        <div class="row gap8">
+          <b class={`small grow ${step === 2 ? 'accent' : ''}`}>{p.pasteLabel}</b>
+          {canRead && (
+            <button
+              type="button"
+              class={`paste-btn ${step === 2 ? 'on' : ''}`}
+              aria-label="クリップボードから貼り付け"
+              onClick={async () => {
+                let clip = ''
+                try {
+                  clip = await navigator.clipboard.readText()
+                } catch {
+                  toast('読めませんでした。入力欄を長押しして貼り付けてください')
+                  return
+                }
+                if (clip.trim() === '' || clip === p.prompt.text) {
+                  toast('貼り付けできる文がありません')
+                  return
+                }
+                setPasted(p.transformPaste ? p.transformPaste(clip) : clip)
+                setStep(2)
+              }}
+            >
+              <Icon name="paste" size={16} />
+              <span>貼る</span>
+            </button>
+          )}
+        </div>
+        <NoteField
+          value={pasted}
+          onInput={(v) => {
+            setPasted(v)
+            if (v.trim() !== '') setStep(2)
+          }}
+          label={p.pasteLabel}
+          placeholder="AIの返答をここに貼り付け"
+        />
+      </div>
+
+      <p class="body-small">{p.footerNote}</p>
+      <SheetActions>
+        <SubButton text="やめる" onClick={p.onDismiss} />
+        <PrimaryButton text="保存" disabled={pasted.trim() === ''} onClick={() => p.onSave(pasted)} />
+      </SheetActions>
+
+      {preview && <PromptPreview text={p.prompt.text} onDismiss={() => setPreview(false)} />}
+    </Sheet>
+  )
+}
+
+/** 送る内容をシートの上に重ねて見せる */
+function PromptPreview({ text, onDismiss }: { text: string; onDismiss: () => void }) {
+  useBackClose(onDismiss)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        onDismiss()
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
+  return (
+    <div class="overlay-backdrop" onClick={(e) => e.target === e.currentTarget && onDismiss()}>
+      <div class="overlay-card" role="dialog" aria-modal="true" aria-label="送る内容">
+        <div class="row">
+          <b class="grow t15">送る内容</b>
+          <button type="button" class="again-btn" onClick={onDismiss}>
+            閉じる
+          </button>
+        </div>
+        <pre class="preview-text" aria-label="AIに渡す文">
+          {text}
+        </pre>
       </div>
     </div>
   )
@@ -38,74 +252,59 @@ function TutorialStep({ num, title, body }: { num: string; title: string; body: 
 
 const canShareText = () => typeof navigator.share === 'function' && (navigator.canShare?.({ text: 'a' }) ?? true)
 
+/**
+ * 押した直後にその場でコピーする(新しいタブを開くと、このページからはクリップボードに書けなくなるため)。
+ * 古い方法で書けなければ、クリップボードの API を試す
+ */
+function copyNow(text: string): boolean {
+  const prev = document.activeElement as HTMLElement | null
+  const ta = document.createElement('textarea')
+  ta.value = text
+  ta.setAttribute('readonly', '')
+  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none'
+  document.body.appendChild(ta)
+  ta.select()
+  let ok = false
+  try {
+    ok = document.execCommand('copy')
+  } catch {
+    ok = false
+  }
+  ta.remove()
+  prev?.focus?.()
+  return ok
+}
+
 async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text)
     return true
   } catch {
-    return false
+    return copyNow(text)
   }
 }
 
-/**
- * AIアプリへ渡す文の確認。全文を見てから「コピー」か「アプリ」(OS の共有画面)で渡す。
- * 共有で長文が欠けるアプリがありうるので、コピーを主ボタンにしておく。共有できない環境(PC など)ではコピーだけ
- */
-export function AiShareSheet({ prompt, onShowTutorial, onDismiss }: { prompt: AiPrompt; onShowTutorial: () => void; onDismiss: () => void }) {
-  const [preview, setPreview] = useState(false)
-  return (
-    <Sheet title="AIアプリへ渡す" onDismiss={onDismiss}>
-      <div class="flow-hint">
-        <span class="grow">① AIへ送る → ② 返答をコピー → ③ 「答えを貼る」へ</span>
-        <MiniButton text="手順" icon="help" onClick={onShowTutorial} />
-      </div>
-      {prompt.excluded > 0 && (
-        <>
-          <p class="body-small">{prompt.excluded}件の文は外しました。</p>
-          <CrisisBox />
-        </>
-      )}
-      <div class="preview">
-        <button type="button" class="fold-row accent-text" aria-expanded={preview} onClick={() => setPreview(!preview)}>
-          <span class="grow">{preview ? '渡す文章を閉じる' : `渡す文章を確認する（${prompt.text.length}文字）`}</span>
-          <Chevron open={preview} />
-        </button>
-        {preview && (
-          <pre class="preview-text" aria-label="AIに渡す文">
-            {prompt.text}
-          </pre>
-        )}
-      </div>
-      <p class="body-small">AIアプリに渡した内容は、そのAIの会社に送られます。</p>
-      <SheetActions>
-        <SubButton text="やめる" onClick={onDismiss} />
-        {canShareText() && (
-          <SubButton
-            text="アプリ"
-            onClick={async () => {
-              try {
-                await navigator.share({ text: prompt.text })
-                onDismiss()
-              } catch (e) {
-                if (!(e instanceof DOMException && e.name === 'AbortError')) toast('共有できませんでした。コピーを使ってください')
-              }
-            }}
-          />
-        )}
-        <PrimaryButton
-          text="コピー"
-          onClick={async () => {
-            toast((await copyText(prompt.text)) ? 'コピーしました' : 'コピーできませんでした')
-            onDismiss()
-          }}
-        />
-      </SheetActions>
-    </Sheet>
-  )
+/** 全文をコピーしてから、選んだAIの Web 版を開く。「毎回選ぶ」は OS の共有画面で選ぶ(できなければコピーだけ) */
+function openAiApp(code: AiApp, text: string) {
+  const app = aiAppInfo(code)
+  const copied = copyNow(text)
+  if (!copied) navigator.clipboard?.writeText(text).catch(() => undefined)
+  if (app.url) {
+    window.open(app.url, '_blank', 'noopener')
+    toast(`コピーしました。${app.label}に貼ってください`)
+    return
+  }
+  if (canShareText()) {
+    navigator.share({ text }).catch((e) => {
+      if (!(e instanceof DOMException && e.name === 'AbortError')) toast('共有できませんでした。コピー済みなので、AIアプリに貼ってください')
+    })
+    return
+  }
+  toast('コピーしました。使うAIアプリに貼ってください')
 }
 
 /**
- * AIの答えを貼るシート。ブラウザはクリップボードを勝手に読めないので、
+ * AIの答えを貼るシート（診察「準備」の「答えを貼る」から）。ブラウザはクリップボードを勝手に読めないので、
  * 「クリップボードから貼る」を押したときだけ読む(渡した文そのものなら入れない)
  */
 export function AiPasteSheet({ kinds, lastPrompt, onDismiss }: { kinds: string[]; lastPrompt: string | null; onDismiss: () => void }) {

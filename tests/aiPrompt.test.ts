@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { COUN, DOC, emptyData, type AppData } from '../src/data/entities'
-import { buildAiPrompt, parseAiAnswer } from '../src/domain/aiPrompt'
+import { COUN, DOC, Priority, emptyData, type AppData, type ConsultMemo } from '../src/data/entities'
+import { buildAdviceSummaryPrompt, buildAiPrompt, isLongAdvice, parseAdviceSummary, parseAiAnswer } from '../src/domain/aiPrompt'
 
 // Android 版 AiPromptTest.kt と同じ確認
 const today = '2026-11-13'
@@ -17,8 +17,8 @@ const data: AppData = {
     ],
   },
   memos: [
-    { id: 3, text: '夜中に目が覚める', kind: null, createdAt: millis('2026-11-10'), talkedAt: null, pinned: false },
-    { id: 4, text: 'しにたいと思った', kind: null, createdAt: millis('2026-11-11'), talkedAt: null, pinned: false },
+    { id: 3, text: '夜中に目が覚める', kind: null, createdAt: millis('2026-11-10'), talkedAt: null, pinned: false, priority: 0, aiExcluded: false },
+    { id: 4, text: 'しにたいと思った', kind: null, createdAt: millis('2026-11-11'), talkedAt: null, pinned: false, priority: 0, aiExcluded: false },
   ],
   visits: [{ id: 1, date: '2026-11-01', kind: DOC, talkedSummary: '-', feedback: '睡眠リズム優先', createdAt: 0 }],
 }
@@ -34,7 +34,9 @@ describe('buildAiPrompt', () => {
     expect(p.text).toContain('― 前回の診察（11/1(日)）でのアドバイス ―\n睡眠リズム優先')
     // カウンセリングは前回が無いので30日。長いほうの期間を渡す
     expect(p.text).toContain('― 記録（10/15〜11/13） ―')
-    expect(p.text).toContain('11/12 ココロ3.0 カラダ3.0 睡眠 6時間30分 朝がだるい')
+    expect(p.text).toContain('11/12 ココロふつう カラダふつう 睡眠 6時間30分 朝がだるい')
+    expect(p.text).not.toContain('ココロ3.0')
+    expect(p.text).toContain('一般的な言葉で傾向だけを伝えてください')
   })
 
   it('single kind has no ids', () => {
@@ -48,9 +50,9 @@ describe('buildAiPrompt', () => {
     const d: AppData = {
       ...emptyData(),
       memos: [
-        { id: 10, text: '薬の副作用がつらい', kind: DOC, createdAt: millis('2026-11-10'), talkedAt: null, pinned: true },
-        { id: 11, text: '家族との会話', kind: COUN, createdAt: millis('2026-11-11'), talkedAt: null, pinned: true },
-        { id: 12, text: '普通のメモ', kind: null, createdAt: millis('2026-11-12'), talkedAt: null, pinned: false },
+        { id: 10, text: '薬の副作用がつらい', kind: DOC, createdAt: millis('2026-11-10'), talkedAt: null, pinned: true, priority: 0, aiExcluded: false },
+        { id: 11, text: '家族との会話', kind: COUN, createdAt: millis('2026-11-11'), talkedAt: null, pinned: true, priority: 0, aiExcluded: false },
+        { id: 12, text: '普通のメモ', kind: null, createdAt: millis('2026-11-12'), talkedAt: null, pinned: false, priority: 0, aiExcluded: false },
       ],
     }
     const both = buildAiPrompt(d, [DOC, COUN], today, utcDate)
@@ -58,7 +60,71 @@ describe('buildAiPrompt', () => {
     expect(both.text).toContain('[#11] 【必ずカウンセリング】 11/11 家族との会話')
     expect(both.text).toContain('[#12] 11/12 普通のメモ')
     const single = buildAiPrompt(d, [DOC], today, utcDate)
-    expect(single.text).toContain('【必ず相談したい】 11/10 薬の副作用がつらい')
+    // 片方だけのときは相手の指定は付けない
+    expect(single.text).toContain('\n11/10 薬の副作用がつらい')
+  })
+
+  const memo = (id: number, text: string, day: string, extra: Partial<ConsultMemo> = {}): ConsultMemo => ({
+    id,
+    text,
+    kind: null,
+    createdAt: millis(day),
+    talkedAt: null,
+    pinned: false,
+    priority: Priority.NORMAL,
+    aiExcluded: false,
+    ...extra,
+  })
+
+  it('priority tags and order', () => {
+    const d: AppData = {
+      ...emptyData(),
+      memos: [
+        memo(1, '低いメモ', '2026-11-12', { priority: Priority.LOW }),
+        memo(2, '普通のメモ', '2026-11-11'),
+        memo(3, '高いメモ', '2026-11-10', { priority: Priority.HIGH }),
+      ],
+    }
+    const p = buildAiPrompt(d, [DOC], today, utcDate).text
+    expect(p).toContain('【優先】 11/10 高いメモ')
+    expect(p).toContain('【時間があれば】 11/12 低いメモ')
+    expect(p.indexOf('高いメモ')).toBeLessThan(p.indexOf('普通のメモ'))
+    expect(p.indexOf('普通のメモ')).toBeLessThan(p.indexOf('低いメモ'))
+
+    const both = buildAiPrompt(
+      { ...emptyData(), memos: [memo(5, '薬', '2026-11-10', { kind: DOC, pinned: true, priority: Priority.HIGH })] },
+      [DOC, COUN],
+      today,
+      utcDate,
+    ).text
+    expect(both).toContain('[#5] 【必ず診察】 【優先】 11/10 薬')
+  })
+
+  it('aiExcluded memo is not sent', () => {
+    const d: AppData = { ...emptyData(), memos: [memo(1, '渡さないメモ', '2026-11-12', { aiExcluded: true }), memo(2, '渡すメモ', '2026-11-11')] }
+    const p = buildAiPrompt(d, [DOC], today, utcDate)
+    expect(p.text).not.toContain('渡さないメモ')
+    expect(p.text).toContain('渡すメモ')
+    expect(p.excluded).toBe(0)
+  })
+})
+
+describe('advice summary', () => {
+  it('detects long text, excludes crisis lines and strips footer', () => {
+    expect(isLongAdvice('')).toBe(false)
+    expect(isLongAdvice('-')).toBe(false)
+    expect(isLongAdvice('睡眠リズムを優先しましょう')).toBe(false)
+    expect(isLongAdvice('1行目\n2行目\n3行目')).toBe(true)
+    expect(isLongAdvice('あ'.repeat(60))).toBe(true)
+
+    const prompt = buildAdviceSummaryPrompt(DOC, '2026-12-08', '朝は光を浴びる\nしにたいときは病院へ\n夕方以降はカフェインを控える')
+    expect(prompt.excluded).toBe(1)
+    expect(prompt.text).toContain('朝は光を浴びる')
+    expect(prompt.text).not.toContain('しにたい')
+    expect(prompt.text).toContain('3行以内')
+
+    const cleaned = parseAdviceSummary('・朝は光を浴びる\n・夕方以降はカフェインを控える\n\n---\n※この返答をコピーして、アプリの「要約を貼る」に貼り付けてください。')
+    expect(cleaned).toBe('・朝は光を浴びる\n・夕方以降はカフェインを控える')
   })
 })
 

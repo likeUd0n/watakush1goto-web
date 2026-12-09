@@ -22,7 +22,10 @@ export interface ConditionRecord {
   updatedAt: number
 }
 
-/** 話すこと。talkedAt が null なら未相談、入っていれば「話したこと」。pinned は本人が相手や必須を固定指定した印 */
+/**
+ * 話すこと。talkedAt が null なら未相談、入っていれば「話したこと」。pinned は本人が相手を固定指定した印。
+ * priority は 1=高・0=普通・-1=低。aiExcluded は AI に渡す文に含めない印
+ */
 export interface ConsultMemo {
   id?: number
   text: string
@@ -30,7 +33,12 @@ export interface ConsultMemo {
   createdAt: number
   talkedAt: number | null
   pinned: boolean
+  priority: number
+  aiExcluded: boolean
 }
+
+/** 相談メモの優先度 */
+export const Priority = { HIGH: 1, NORMAL: 0, LOW: -1 } as const
 
 /** 診察・カウンセリングの記録 */
 export interface Visit {

@@ -1,15 +1,13 @@
-import { useState } from 'preact/hooks'
 import { conditionsOn, kindLabel, type AppData, type ConditionRecord } from '../data/entities'
 import { kindsOf, type AppSettings } from '../data/settings'
 import { addDays, mdw, today as todayKey } from '../domain/date'
 import { dueKinds, durJ, hm, napMin, nightMin } from '../domain/format'
 import { navigate, routes } from '../nav'
-import { addMemo, setSelectedDate } from '../store'
+import { setSelectedDate } from '../store'
 import { CoachId } from '../ui/coach'
 import { Icon } from '../ui/icons'
 import { Chevron, CountText, EntryButton, EntryIcon, HeaderTile, IconButton, MiniBattery, MiniMind, Screen } from '../ui/parts'
 import { isAndroid } from './android'
-import { MemoAddSheet } from './visitSheets'
 
 /** 記録タブ */
 export function RecordScreen(p: {
@@ -24,7 +22,6 @@ export function RecordScreen(p: {
   const t = todayKey()
   const day = p.selected > t ? t : p.selected
   const kinds = kindsOf(settings)
-  const [adding, setAdding] = useState(false)
 
   const sr = data.sleeps[day]
   const conds = conditionsOn(data, day)
@@ -90,21 +87,11 @@ export function RecordScreen(p: {
               <span class="title-medium grow">話すこと</span>
               {data.memos.length > 0 && <CountText text={`${data.memos.length}件`} />}
             </button>
-            <IconButton icon="plus" label="話すことを追加" onClick={() => setAdding(true)} />
+            <IconButton icon="plus" label="話すことを追加" onClick={() => navigate(routes.memo(null))} />
           </div>
         </>
       )}
 
-      {adding && (
-        <MemoAddSheet
-          kinds={kinds}
-          onDismiss={() => setAdding(false)}
-          onAdd={(text, kind, pinned) => {
-            addMemo(text, kind, pinned)
-            setAdding(false)
-          }}
-        />
-      )}
     </Screen>
   )
 }

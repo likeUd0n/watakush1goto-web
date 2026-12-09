@@ -21,5 +21,15 @@ export class AppDb extends Dexie {
       appointments: 'kind',
       ai_summaries: 'kind',
     })
+    // 相談メモに優先度と「AIに渡さない」を足す(Android 版の MIGRATION_2_3 と同じく、「優先」(pinned)は「高」にする)
+    this.version(2).stores({}).upgrade((tx) =>
+      tx
+        .table('consult_memos')
+        .toCollection()
+        .modify((m: ConsultMemo) => {
+          m.priority = m.pinned ? 1 : 0
+          m.aiExcluded = false
+        }),
+    )
   }
 }

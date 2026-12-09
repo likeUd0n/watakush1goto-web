@@ -1,6 +1,6 @@
 import { planMerge, backupSize, type BackupData } from './backup'
 import type { AppDb } from './db'
-import type { AiSummary, AppData, Appointment, ConditionRecord, ConsultMemo, SleepRecord } from './entities'
+import type { AiSummary, AppData, Appointment, ConditionRecord, ConsultMemo, SleepRecord, Visit } from './entities'
 
 // 保存と読み出し（Android 版 data/Repository.kt と同じ動き）
 
@@ -59,8 +59,10 @@ export class Repository {
   deleteCondition = (r: ConditionRecord) => this.db.condition_records.delete(r.id!)
 
   // ---- 話すこと ----
-  addMemo = (text: string, kind: string | null, pinned: boolean) =>
-    this.db.consult_memos.add({ text, kind, pinned, createdAt: Date.now(), talkedAt: null }) as Promise<number>
+  addMemo = (m: ConsultMemo) => {
+    const { id: _, ...rest } = m
+    return this.db.consult_memos.add(rest) as Promise<number>
+  }
   updateMemo = (m: ConsultMemo) => this.db.consult_memos.put(m)
   restoreMemo = (m: ConsultMemo) => this.db.consult_memos.put(m)
   deleteMemo = (m: ConsultMemo) => this.db.consult_memos.delete(m.id!)
@@ -106,6 +108,10 @@ export class Repository {
       if (next) await d.appointments.put({ ...next, kind })
     })
   }
+
+  updateVisit = (v: Visit) => this.db.visits.put(v)
+  restoreVisit = (v: Visit) => this.db.visits.put(v)
+  deleteVisit = (v: Visit) => this.db.visits.delete(v.id!)
 
   // ---- 次の予定 ----
   /** 相手ごとに置き換える。null なら消す */

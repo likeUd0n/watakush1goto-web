@@ -1,8 +1,9 @@
-import { useRef } from 'preact/hooks'
+import { useRef, useState } from 'preact/hooks'
 import { COUN, DOC } from '../data/entities'
-import { kindsOf, type AppSettings } from '../data/settings'
+import { aiAppInfo, kindsOf, type AppSettings } from '../data/settings'
 import { goBack, navigate, routes } from '../nav'
-import { exportBackup, importBackup, setUse } from '../store'
+import { exportBackup, importBackup, setAiApp, setUse, toast } from '../store'
+import { AiAppPickerSheet } from './aiSheets'
 import { isAndroid } from './android'
 import { Card, CardTitle, Chevron, Divider, EmptyText, Screen, SubTopRow } from '../ui/parts'
 
@@ -18,6 +19,7 @@ const exportDay = (ms: number) => {
  */
 export function SettingsScreen({ settings }: { settings: AppSettings }) {
   const file = useRef<HTMLInputElement>(null)
+  const [aiPicker, setAiPicker] = useState(false)
   return (
     <Screen>
       <SubTopRow title="設定" backLabel="記録へ戻る" onBack={goBack} />
@@ -28,6 +30,12 @@ export function SettingsScreen({ settings }: { settings: AppSettings }) {
         <Divider />
         <SwitchRow title="カウンセリング" sub="予定・記録・最近の出来事と気持ち" checked={settings.useCoun} onChange={(on) => setUse(COUN, on)} />
         {kindsOf(settings).length === 0 && <EmptyText text="両方オフのあいだは、睡眠と調子の記録だけを使います。話すことやこれまでの記録は消えません。" />}
+      </Card>
+
+      <Card>
+        <CardTitle text="AI連携" />
+        <SetRow title="使うAIアプリ" value={settings.aiAppSelected ? aiAppInfo(settings.aiApp).label : '未設定'} onClick={() => setAiPicker(true)} />
+        <EmptyText text="「AIで整理」や「アドバイスを要約」で開くアプリを選べます。" />
       </Card>
 
       <Card>
@@ -59,6 +67,19 @@ export function SettingsScreen({ settings }: { settings: AppSettings }) {
           <SetRow title="Android 版に移る" onClick={() => navigate(routes.android)} />
         </Card>
       )}
+
+      {aiPicker && (
+        <AiAppPickerSheet
+          initial={settings.aiApp}
+          confirmLabel="保存"
+          onConfirm={(app) => {
+            setAiApp(app)
+            setAiPicker(false)
+            toast(`使うAIアプリを「${aiAppInfo(app).label}」にしました`)
+          }}
+          onDismiss={() => setAiPicker(false)}
+        />
+      )}
     </Screen>
   )
 }
@@ -75,10 +96,11 @@ function SwitchRow(p: { title: string; sub: string; checked: boolean; onChange: 
   )
 }
 
-function SetRow({ title, onClick }: { title: string; onClick: () => void }) {
+function SetRow({ title, value, onClick }: { title: string; value?: string; onClick: () => void }) {
   return (
     <button type="button" class="set-row" onClick={onClick}>
       <span class="grow t15">{title}</span>
+      {value && <span class="muted small">{value}</span>}
       <Chevron />
     </button>
   )

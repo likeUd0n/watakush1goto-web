@@ -1,4 +1,4 @@
-import type { AiSummary, Appointment, ConditionRecord, ConsultMemo, SleepRecord, Visit } from './entities'
+import { Priority, type AiSummary, type Appointment, type ConditionRecord, type ConsultMemo, type SleepRecord, type Visit } from './entities'
 
 // バックアップの JSON。Android 版 data/Backup.kt と同じ形式で、どちらで書き出しても互いに読める
 
@@ -45,7 +45,7 @@ export function toJson(b: BackupData, exportedAt: number = Date.now()): string {
         opt({ date: c.date, timeMin: c.timeMin, mind: c.mind, body: c.body, note: c.note, updatedAt: c.updatedAt }),
       ),
       consult_memos: b.memos.map((m) =>
-        opt({ text: m.text, kind: m.kind, createdAt: m.createdAt, talkedAt: m.talkedAt, pinned: m.pinned }),
+        opt({ text: m.text, kind: m.kind, createdAt: m.createdAt, talkedAt: m.talkedAt, pinned: m.pinned, priority: m.priority, aiExcluded: m.aiExcluded }),
       ),
       visits: b.visits.map((v) => ({ date: v.date, kind: v.kind, talkedSummary: v.talkedSummary, feedback: v.feedback, createdAt: v.createdAt })),
       appointments: b.appointments.map((a) => opt({ kind: a.kind, date: a.date, timeMin: a.timeMin })),
@@ -121,6 +121,9 @@ export function parseBackup(json: string): BackupData {
       createdAt: int(o, 'createdAt'),
       talkedAt: intOrNull(o, 'talkedAt'),
       pinned: o.pinned === true,
+      // 優先度がない古い書き出しは、「優先」(pinned)を「高」として読む
+      priority: typeof o.priority === 'number' ? Math.trunc(o.priority) : o.pinned === true ? Priority.HIGH : Priority.NORMAL,
+      aiExcluded: o.aiExcluded === true,
     })),
     visits: list('visits', (o) => ({
       date: str(o, 'date'),

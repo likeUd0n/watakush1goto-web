@@ -1,10 +1,11 @@
 import { useState } from 'preact/hooks'
-import { COUN, DOC, kindLabel, type AppData, type Appointment, type ConsultMemo } from '../data/entities'
+import { COUN, Priority, kindLabel, type AppData, type Appointment, type ConsultMemo, type Visit } from '../data/entities'
 import { kindsOf, type AppSettings } from '../data/settings'
 import { dateOfMillis, md, mdw, today as todayKey, weekdayJ, year as yearOf } from '../domain/date'
 import { daysLeft, hm, leftText } from '../domain/format'
-import { deleteMemo, recordVisit, returnTalked, setAppointments, updateMemo } from '../store'
-import { KindBadge, MiniButton, NoteField, PrimaryButton, Segmented, Sheet, SheetActions, SubButton, kindVar } from '../ui/parts'
+import { isLongAdvice } from '../domain/aiPrompt'
+import { deleteVisit, recordVisit, returnTalked, setAppointments, updateVisit } from '../store'
+import { Chevron, KindBadge, MiniButton, NoteField, PrimaryButton, Segmented, Sheet, SheetActions, SubButton, kindVar, type Tone } from '../ui/parts'
 import { TimeWheelSheet } from '../ui/timeWheel'
 
 // 診察タブのシート（Android 版 ui/screens/VisitSheets.kt と同じ）
@@ -238,23 +239,29 @@ export function VisitFormSheet(p: { data: AppData; settings: AppSettings; kind0:
 }
 
 // ---- 過去の記録と話したこと ----
-export function VisitsSheet(p: { data: AppData; settings: AppSettings; onAddVisit: () => void; onDismiss: () => void }) {
+export function VisitsSheet(p: { data: AppData; settings: AppSettings; onAddVisit: () => void; onEditVisit: (v: Visit) => void; onDismiss: () => void }) {
   const kinds = kindsOf(p.settings)
   const title = kinds.length === 1 ? `過去の${kindLabel(kinds[0])}` : '過去の記録'
   const visits = p.data.visits.filter((v) => kinds.includes(v.kind))
   return (
     <Sheet title={title} onDismiss={p.onDismiss}>
-      <h3 class="title-small">記録</h3>
+      <h3 class="title-small">記録（タップで編集）</h3>
       {visits.length === 0 && <p class="body-small">なし</p>}
-      {visits.map((v) => (
-        <div class="col gap2">
-          <div class="row gap6">
-            <b class="small14">{mdw(v.date)}</b>
-            <KindBadge kind={v.kind} />
-          </div>
-          <span class="small14">{v.talkedSummary}</span>
-          <span class="small14 accent">{v.feedback}</span>
-        </div>
+      {visits.map((v, i) => (
+        <>
+          {i > 0 && <hr class="divider" />}
+          <button type="button" class="visit-row" onClick={() => p.onEditVisit(v)} aria-label={`${mdw(v.date)} ${kindLabel(v.kind)} ${v.feedback}（押すと直せます）`}>
+            <span class="grow col gap2 min0">
+              <span class="row gap6">
+                <b class="small14">{mdw(v.date)}</b>
+                <KindBadge kind={v.kind} />
+              </span>
+              <span class="small muted ellipsis">{v.talkedSummary}</span>
+              <span class="small14 accent clamp3">{v.feedback}</span>
+            </span>
+            <Chevron />
+          </button>
+        </>
       ))}
       <div>
         <MiniButton text="＋ 予定になかった日を記録" onClick={p.onAddVisit} />
@@ -275,81 +282,68 @@ export function VisitsSheet(p: { data: AppData; settings: AppSettings; onAddVisi
   )
 }
 
-/** 相談メモの振り分け指定チップ(追加・編集で共用) */
-export function MemoRoutingChips(p: { kinds: string[]; kind: string | null; pinned: boolean; onChange: (kind: string | null, pinned: boolean) => void }) {
-  const both = p.kinds.length >= 2
-  const target = p.kinds[0] ?? null
-  const options: [string, string | null, boolean, 'accent' | 'warm'][] = both
-    ? [
-        ['おまかせ', null, false, 'accent'],
-        ['診察', DOC, true, 'accent'],
-        ['カウンセリング', COUN, true, 'warm'],
-      ]
-    : [
-        ['普通', target, false, 'accent'],
-        ['優先', target, true, 'warm'],
-      ]
+/** 見出しつきの選択チップ(.chips)。1つだけ選べる */
+export function ChoiceChips(p: { title: string; options: [string, Tone][]; selected: number; onSelect: (i: number) => void }) {
   return (
     <div class="col gap6">
-      <h3 class="title-small">振り分け指定</h3>
-      <div class="chips" role="radiogroup" aria-label="振り分け指定">
-        {options.map(([label, k, pin, tone]) => {
-          const on = both ? (pin ? p.pinned && p.kind === k : !p.pinned) : p.pinned === pin
-          return (
-            <button type="button" role="radio" aria-checked={on} class={`chip big ${tone} ${on ? 'on' : ''}`} onClick={() => p.onChange(k, pin)}>
-              {label}
-            </button>
-          )
-        })}
+      <h3 class="title-small">{p.title}</h3>
+      <div class="chips" role="radiogroup" aria-label={p.title}>
+        {p.options.map(([label, tone], i) => (
+          <button type="button" role="radio" aria-checked={i === p.selected} class={`chip big ${tone} ${i === p.selected ? 'on' : ''}`} onClick={() => p.onSelect(i)}>
+            {label}
+          </button>
+        ))}
       </div>
     </div>
   )
 }
 
-/** 話すことを追加するシート */
-export function MemoAddSheet(p: { kinds: string[]; onDismiss: () => void; onAdd: (text: string, kind: string | null, pinned: boolean) => void }) {
-  const [text, setText] = useState('')
-  const [kind, setKind] = useState<string | null>(null)
-  const [pinned, setPinned] = useState(false)
+/**
+ * 相談メモの印を並べる。相手の固定指定・優先度(高/低)・AIに渡さない。
+ * forShow は相手に見せる画面用で、優先度「高」だけを出す
+ */
+export function MemoBadges({ m, both, forShow = false }: { m: ConsultMemo; both: boolean; forShow?: boolean }) {
+  const pills: [string, Tone][] = []
+  if (!forShow && both && m.kind != null && m.pinned) pills.push([m.kind === COUN ? 'カウンセリング' : '診察', m.kind === COUN ? 'warm' : 'accent'])
+  if (m.priority === Priority.HIGH) pills.push(['優先度 高', 'warm'])
+  else if (m.priority === Priority.LOW && !forShow) pills.push(['優先度 低', 'muted'])
+  if (!forShow && m.aiExcluded) pills.push(['AIに渡さない', 'muted'])
+  const kindBadge = !forShow && both && m.kind != null && !m.pinned
+  if (pills.length === 0 && !kindBadge) return null
   return (
-    <Sheet title="話すことを追加" onDismiss={p.onDismiss}>
-      {p.kinds.length > 0 && (
-        <MemoRoutingChips
-          kinds={p.kinds}
-          kind={kind}
-          pinned={pinned}
-          onChange={(k, pin) => {
-            setKind(k)
-            setPinned(pin)
-          }}
-        />
-      )}
-      <NoteField value={text} onInput={setText} label="話すこと" autoFocus />
-      <SheetActions>
-        <SubButton text="やめる" onClick={p.onDismiss} />
-        <PrimaryButton text="追加" icon="check" disabled={text.trim() === ''} onClick={() => p.onAdd(text, kind, pinned)} />
-      </SheetActions>
-    </Sheet>
+    <span class="badges">
+      {kindBadge && <KindBadge kind={m.kind!} />}
+      {pills.map(([label, tone]) => (
+        <span class={`pin-badge ${tone}`}>{label}</span>
+      ))}
+    </span>
   )
 }
 
-/** 話すことを直す */
-export function MemoEditSheet({ memo, kinds, onDismiss }: { memo: ConsultMemo; kinds: string[]; onDismiss: () => void }) {
-  const [text, setText] = useState(memo.text)
-  const [kind, setKind] = useState(memo.kind)
-  const [pinned, setPinned] = useState(memo.pinned)
+// ---- 過去の記録の編集 ----
+export function VisitEditSheet(p: { visit: Visit; onAiSummarize?: (current: Visit) => void; onDismiss: () => void }) {
+  const v = p.visit
+  const [date, setDate] = useState<string | null>(v.date)
+  const [feedback, setFeedback] = useState(v.feedback === '-' ? '' : v.feedback)
   return (
-    <Sheet title="話すことを直す" onDismiss={onDismiss}>
-      <MemoRoutingChips
-        kinds={kinds}
-        kind={kind}
-        pinned={pinned}
-        onChange={(k, pin) => {
-          setKind(k)
-          setPinned(pin)
-        }}
-      />
-      <NoteField value={text} onInput={setText} label="話すこと" />
+    <Sheet title="アドバイスを直す" onDismiss={p.onDismiss}>
+      <div class="row gap8">
+        <KindBadge kind={v.kind} />
+        {v.talkedSummary !== '-' && v.talkedSummary.trim() !== '' && <span class="muted small grow ellipsis">{v.talkedSummary}</span>}
+      </div>
+      <DateField label="日付" value={date} onChange={setDate} />
+      <h3 class="title-small">アドバイス</h3>
+      <NoteField value={feedback} onInput={setFeedback} label="アドバイス" placeholder="言われたこと・気になったことをメモ" />
+      {p.onAiSummarize && isLongAdvice(feedback) && (
+        <div class="row end">
+          <MiniButton
+            text="AIで要約"
+            icon="ai"
+            tone="accent"
+            onClick={() => p.onAiSummarize!({ ...v, date: date ?? v.date, feedback: feedback.trim() || '-' })}
+          />
+        </div>
+      )}
       <SheetActions
         start={
           <MiniButton
@@ -357,19 +351,18 @@ export function MemoEditSheet({ memo, kinds, onDismiss }: { memo: ConsultMemo; k
             icon="trash"
             tone="warm"
             onClick={() => {
-              deleteMemo(memo)
-              onDismiss()
+              deleteVisit(v)
+              p.onDismiss()
             }}
           />
         }
       >
-        <SubButton text="やめる" onClick={onDismiss} />
+        <SubButton text="やめる" onClick={p.onDismiss} />
         <PrimaryButton
           text="保存"
-          disabled={text.trim() === ''}
           onClick={() => {
-            updateMemo(memo, text, kind, pinned)
-            onDismiss()
+            updateVisit(v, date ?? v.date, feedback)
+            p.onDismiss()
           }}
         />
       </SheetActions>

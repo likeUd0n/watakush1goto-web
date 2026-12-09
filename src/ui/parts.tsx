@@ -1,6 +1,6 @@
 import type { ComponentChildren, JSX } from 'preact'
 import { useEffect, useRef } from 'preact/hooks'
-import { COUN, DOC, kindLabel } from '../data/entities'
+import { COUN, kindLabel } from '../data/entities'
 import { level } from '../domain/format'
 import { useBackClose } from '../nav'
 import { Icon, type IconName } from './icons'
@@ -154,13 +154,6 @@ export const CountText = ({ text }: { text: string }) => <span class="count">{te
 // ---- 相手のバッジ ----
 export function KindBadge({ kind }: { kind: string }) {
   return <span class={`kind-badge ${kind === COUN ? 'coun' : 'doc'}`}>{kindLabel(kind)}</span>
-}
-
-/** 相談メモの振り分け指定バッジ(診察・カウンセリング・優先) */
-export function PinBadge({ kind, both }: { kind: string | null; both: boolean }) {
-  const coun = !(both && kind === DOC)
-  const label = both && kind === DOC ? '診察' : both && kind === COUN ? 'カウンセリング' : '優先'
-  return <span class={`pin-badge ${coun ? 'warm' : 'accent'}`}>{label}</span>
 }
 
 // ---- ココロの顔・カラダの電池(小さな表示) ----

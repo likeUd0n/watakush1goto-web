@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { DOC, conditionsOn, kindLabel, lastVisit, type AppData, type ConsultMemo } from '../data/entities'
+import { DOC, conditionsOn, kindLabel, lastVisit, type AppData, type Visit } from '../data/entities'
 import { kindsOf, type AppSettings } from '../data/settings'
 import { daysSince, md, mdw, today as todayKey } from '../domain/date'
-import { buildAiPrompt, type AiPrompt } from '../domain/aiPrompt'
+import { buildAiPrompt, isLongAdvice, type AiPrompt } from '../domain/aiPrompt'
 import { durJ, hm, napMin, nightMin } from '../domain/format'
-import { addMemo, clearAiSummaries, setAiGuideDone, setVisitMode } from '../store'
+import { navigate, routes } from '../nav'
+import { clearAiSummaries, setAiApp, setVisitMode } from '../store'
 import { ChartHead, SleepChart, SplitMoodCharts, SummaryRow, periodAverage } from '../ui/charts'
 import { CoachId } from '../ui/coach'
 import { Icon } from '../ui/icons'
@@ -21,25 +22,26 @@ import {
   MiniBattery,
   MiniButton,
   MiniMind,
-  PinBadge,
   Screen,
   Segmented,
   Sheet,
   SheetActions,
   SubButton,
 } from '../ui/parts'
-import { AiPasteSheet, AiShareSheet, AiTutorialSheet } from './aiSheets'
-import { AppointmentsSheet, KindStrip, MemoAddSheet, MemoEditSheet, VisitFormSheet, VisitsSheet, createdDate } from './visitSheets'
+import { AdviceSummarySheet, AiAppPickerSheet, AiPasteSheet, AiShareSheet } from './aiSheets'
+import { AppointmentsSheet, KindStrip, MemoBadges, VisitEditSheet, VisitFormSheet, VisitsSheet, createdDate } from './visitSheets'
 
-type SheetName = 'none' | 'appointments' | 'visits' | 'addMemo'
+type SheetName = 'none' | 'appointments' | 'visits'
 
 /** 診察タブ(準備 / 見せる) */
 export function VisitScreen({ data, settings, mode, onHelp }: { data: AppData; settings: AppSettings; mode: 'prep' | 'show'; onHelp: () => void }) {
   const [sheet, setSheet] = useState<SheetName>('none')
-  const [editMemo, setEditMemo] = useState<ConsultMemo | null>(null)
   const [visitForm, setVisitForm] = useState<[string, string] | null>(null)
+  const [editingVisit, setEditingVisit] = useState<Visit | null>(null)
+  const [summarizingVisit, setSummarizingVisit] = useState<Visit | null>(null)
   const [aiPrompt, setAiPrompt] = useState<AiPrompt | null>(null)
-  const [aiTutorial, setAiTutorial] = useState(false)
+  // 使うAIアプリをまだ選んでいなければ、選んでから続ける操作
+  const [pendingAi, setPendingAi] = useState<(() => void) | null>(null)
   const [paste, setPaste] = useState(false)
   const [lastPrompt, setLastPrompt] = useState<string | null>(null)
   const kinds = kindsOf(settings)
@@ -49,6 +51,10 @@ export function VisitScreen({ data, settings, mode, onHelp }: { data: AppData; s
     const p = buildAiPrompt(data, kinds, todayKey())
     setLastPrompt(p.text)
     setAiPrompt(p)
+  }
+  const requireAiAppThen = (action: () => void) => {
+    if (settings.aiAppSelected) action()
+    else setPendingAi(() => action)
   }
 
   return (
@@ -71,10 +77,10 @@ export function VisitScreen({ data, settings, mode, onHelp }: { data: AppData; s
         <PrepPane
           data={data}
           kinds={kinds}
-          onAddMemo={() => setSheet('addMemo')}
-          onEditMemo={setEditMemo}
           onOpenVisits={() => setSheet('visits')}
-          onAi={() => (settings.aiGuideDone ? openAiShare() : setAiTutorial(true))}
+          onEditVisit={setEditingVisit}
+          onSummarizeVisit={(v) => requireAiAppThen(() => setSummarizingVisit(v))}
+          onAi={() => requireAiAppThen(openAiShare)}
           onPaste={() => setPaste(true)}
         />
       ) : (
@@ -90,41 +96,40 @@ export function VisitScreen({ data, settings, mode, onHelp }: { data: AppData; s
             setSheet('none')
             setVisitForm([kinds[0], todayKey()])
           }}
-          onDismiss={() => setSheet('none')}
-        />
-      )}
-      {sheet === 'addMemo' && (
-        <MemoAddSheet
-          kinds={kinds}
-          onDismiss={() => setSheet('none')}
-          onAdd={(text, kind, pinned) => {
-            addMemo(text, kind, pinned)
+          onEditVisit={(v) => {
             setSheet('none')
+            setEditingVisit(v)
           }}
+          onDismiss={() => setSheet('none')}
         />
       )}
-      {editMemo && <MemoEditSheet memo={editMemo} kinds={kinds} onDismiss={() => setEditMemo(null)} />}
       {visitForm && <VisitFormSheet data={data} settings={settings} kind0={visitForm[0]} date0={visitForm[1]} onDismiss={() => setVisitForm(null)} />}
-      {aiTutorial && (
-        <AiTutorialSheet
-          onContinue={() => {
-            setAiTutorial(false)
-            if (!settings.aiGuideDone) setAiGuideDone()
-            openAiShare()
+      {editingVisit && (
+        <VisitEditSheet
+          key={editingVisit.id}
+          visit={editingVisit}
+          onAiSummarize={(current) => {
+            setEditingVisit(null)
+            requireAiAppThen(() => setSummarizingVisit(current))
           }}
-          onDismiss={() => setAiTutorial(false)}
+          onDismiss={() => setEditingVisit(null)}
         />
       )}
-      {aiPrompt && (
-        <AiShareSheet
-          prompt={aiPrompt}
-          onShowTutorial={() => {
-            setAiPrompt(null)
-            setAiTutorial(true)
+      {summarizingVisit && <AdviceSummarySheet visit={summarizingVisit} aiApp={settings.aiApp} onDismiss={() => setSummarizingVisit(null)} />}
+      {pendingAi && (
+        <AiAppPickerSheet
+          initial={settings.aiApp}
+          confirmLabel="続ける"
+          onConfirm={(app) => {
+            setAiApp(app)
+            const next = pendingAi
+            setPendingAi(null)
+            next()
           }}
-          onDismiss={() => setAiPrompt(null)}
+          onDismiss={() => setPendingAi(null)}
         />
       )}
+      {aiPrompt && <AiShareSheet prompt={aiPrompt} kinds={kinds} aiApp={settings.aiApp} onDismiss={() => setAiPrompt(null)} />}
       {paste && <AiPasteSheet kinds={kinds} lastPrompt={lastPrompt} onDismiss={() => setPaste(false)} />}
     </Screen>
   )
@@ -133,9 +138,9 @@ export function VisitScreen({ data, settings, mode, onHelp }: { data: AppData; s
 function PrepPane(p: {
   data: AppData
   kinds: string[]
-  onAddMemo: () => void
-  onEditMemo: (m: ConsultMemo) => void
   onOpenVisits: () => void
+  onEditVisit: (v: Visit) => void
+  onSummarizeVisit: (v: Visit) => void
   onAi: () => void
   onPaste: () => void
 }) {
@@ -158,14 +163,14 @@ function PrepPane(p: {
         <div class="row">
           <CardTitle text="話すこと" icon="talk" grow />
           {data.memos.length > 0 && <CountText text={`${data.memos.length}件`} />}
-          <IconButton icon="plus" label="話すことを追加" onClick={p.onAddMemo} />
+          <IconButton icon="plus" label="話すことを追加" onClick={() => navigate(routes.memo(null))} />
         </div>
         {data.memos.length === 0 && <EmptyText text="なし" />}
         {memos.map((m) => (
-          <button type="button" class="memo-row" onClick={() => p.onEditMemo(m)} aria-label={`${m.text}(押すと直せます)`}>
+          <button type="button" class="memo-row" onClick={() => navigate(routes.memo(m.id))} aria-label={`${m.text}(押すと直せます)`}>
             <span class="muted small memo-date">{md(createdDate(m))}</span>
             <span class="grow col gap2 min0">
-              {m.pinned ? <PinBadge kind={m.kind} both={both} /> : both && m.kind != null && <KindBadge kind={m.kind} />}
+              <MemoBadges m={m} both={both} />
               <span class="ellipsis">{m.text}</span>
             </span>
             <Chevron />
@@ -229,9 +234,15 @@ function PrepPane(p: {
                 <KindStrip kind={v.kind}>
                   <div class="row gap8">
                     <KindBadge kind={v.kind} />
-                    <span class="muted small">{mdw(v.date)}</span>
+                    <span class="muted small grow">{mdw(v.date)}</span>
+                    <MiniButton text="編集" onClick={() => p.onEditVisit(v)} label={`${mdw(v.date)}のアドバイスを編集`} />
                   </div>
                   <p class="pre">{v.feedback}</p>
+                  {isLongAdvice(v.feedback) && (
+                    <div class="row end">
+                      <MiniButton text="AIで要約" icon="ai" tone="accent" onClick={() => p.onSummarizeVisit(v)} />
+                    </div>
+                  )}
                 </KindStrip>
               ))}
             </div>
@@ -295,8 +306,8 @@ function ShowKindContent({ kind, both, data }: { kind: string; both: boolean; da
   const days = daysSince(last?.date, t)
   const periodText = (last ? '前回から ' : '直近 ') + (days.length === 1 ? md(days[0]) : `${md(days[0])}〜${md(days[days.length - 1])}`)
 
-  // 今回話すこと(両方オンのときは分類済みのみ。必ず指定を先頭に。AIの整理があれば整理を主役にし、元のメモは別に開く)
-  const memos = (both ? data.memos.filter((m) => m.kind === kind) : data.memos).slice().sort((a, b) => Number(b.pinned) - Number(a.pinned))
+  // 今回話すこと(両方オンのときは分類済みのみ。優先度の高い順に。AIの整理があれば整理を主役にし、元のメモは別に開く)
+  const memos = (both ? data.memos.filter((m) => m.kind === kind) : data.memos).slice().sort((a, b) => b.priority - a.priority)
   const ai = data.aiSummaries[kind]
   const sel = selected && days.includes(selected) ? selected : null
   const notes = [...days]
@@ -332,7 +343,7 @@ function ShowKindContent({ kind, both, data }: { kind: string; both: boolean; da
               <div class="show-memo">
                 <span>・</span>
                 <div class="col gap2">
-                  {m.pinned && <PinBadge kind={m.kind} both={both} />}
+                  <MemoBadges m={m} both={both} forShow />
                   <span>{m.text}</span>
                 </div>
               </div>

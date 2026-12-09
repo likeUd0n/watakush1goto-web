@@ -7,8 +7,8 @@ const data: BackupData = {
   sleeps: [{ date: '2026-11-13', sleepMin: 40, wakeMin: 425, napSleepMin: 780, napWakeMin: 870, updatedAt: 1 }],
   conditions: [{ id: 5, date: '2026-11-13', timeMin: 560, mind: 3, body: null, note: '朝は眠い', updatedAt: 2 }],
   memos: [
-    { id: 7, text: '夜中に目が覚める', kind: DOC, createdAt: 3, talkedAt: null, pinned: false },
-    { id: 8, text: '涙が出た', kind: null, createdAt: 4, talkedAt: 9, pinned: false },
+    { id: 7, text: '夜中に目が覚める', kind: DOC, createdAt: 3, talkedAt: null, pinned: false, priority: 1, aiExcluded: false },
+    { id: 8, text: '涙が出た', kind: null, createdAt: 4, talkedAt: 9, pinned: false, priority: -1, aiExcluded: true },
   ],
   visits: [{ id: 1, date: '2026-10-30', kind: COUN, talkedSummary: '緊張する', feedback: '書き出す', createdAt: 5 }],
   appointments: [
@@ -58,8 +58,18 @@ describe('backup', () => {
     const b = parseBackup(android)
     expect(b.sleeps[0].napSleepMin).toBeNull()
     expect(b.conditions[0].body).toBeNull()
-    expect(b.memos[0]).toEqual({ text: 'a', kind: null, createdAt: 3, talkedAt: null, pinned: true })
+    // 優先度がない古い書き出しは、「優先」(pinned)を「高」として読む
+    expect(b.memos[0]).toEqual({ text: 'a', kind: null, createdAt: 3, talkedAt: null, pinned: true, priority: 1, aiExcluded: false })
     expect(b.appointments[0].timeMin).toBeNull()
+  })
+
+  it('優先度と「AIに渡さない」を書き出して読める', () => {
+    const json = JSON.parse(toJson(data))
+    expect(json.consult_memos[1].priority).toBe(-1)
+    expect(json.consult_memos[1].aiExcluded).toBe(true)
+    const old = parseBackup('{"format":"shinsatsu-note","version":1,"consult_memos":[{"text":"b","createdAt":2}]}')
+    expect(old.memos[0].priority).toBe(0)
+    expect(old.memos[0].aiExcluded).toBe(false)
   })
 
   it('merge twice does not grow', () => {

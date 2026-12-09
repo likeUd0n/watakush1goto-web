@@ -10,6 +10,7 @@ export type Route =
   | { name: 'history' }
   | { name: 'settings' }
   | { name: 'android' }
+  | { name: 'memo'; id: number | null }
 
 export function parseRoute(hash: string): Route {
   const p = hash.replace(/^#\/?/, '').split('/')
@@ -28,6 +29,8 @@ export function parseRoute(hash: string): Route {
       return { name: 'settings' }
     case 'android':
       return { name: 'android' }
+    case 'memo':
+      return { name: 'memo', id: p[1] && p[1] !== 'new' ? Number(p[1]) : null }
   }
   return { name: 'record' }
 }
@@ -41,6 +44,8 @@ export const routes = {
   history: '#/history',
   settings: '#/settings',
   android: '#/android',
+  /** id が null なら新しく足す */
+  memo: (id: number | null | undefined) => `#/memo/${id ?? 'new'}`,
 }
 
 const routeListeners = new Set<() => void>()

@@ -5,6 +5,7 @@ import { openTab, useRoute } from './nav'
 import { AndroidScreen } from './screens/android'
 import { ConditionScreen } from './screens/condition'
 import { HistoryScreen } from './screens/history'
+import { MemoScreen } from './screens/memo'
 import { InstallGuide, isStandalone } from './screens/installGuide'
 import { RecordScreen } from './screens/record'
 import { SettingsScreen } from './screens/settings'
@@ -68,6 +69,7 @@ export function App() {
       {route.name === 'history' && <HistoryScreen data={data} />}
       {route.name === 'settings' && <SettingsScreen settings={settings} />}
       {route.name === 'android' && <AndroidScreen />}
+      {route.name === 'memo' && <MemoScreen key={route.id ?? 'new'} data={data} settings={settings} id={route.id} />}
 
       {isTab && (
         <nav class="tabs" aria-label="タブ">
